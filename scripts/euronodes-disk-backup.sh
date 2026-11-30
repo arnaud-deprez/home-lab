@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Copy the EuroNodes data to an external disk. Meant to be run by hand every few months.
 # What it does and how to restore: docs/disk-backup.md
+# Everything is written to <disk>/home-lab-backup, so the disk can hold other files too.
 #
 #   scripts/euronodes-disk-backup.sh /Volumes/Backup            # back up
 #   scripts/euronodes-disk-backup.sh /Volumes/Backup --verify   # also re-read every photo on the S3 side (slow)
@@ -12,7 +13,7 @@
 set -euo pipefail
 
 REPO_DIR=$(cd "$(dirname "$0")/.." && pwd)
-DEST=${1:?usage: $0 /Volumes/<disk> [--verify|--status]}
+DISK=${1:?usage: $0 /Volumes/<disk> [--verify|--status]}
 MODE=${2:-}
 
 export SOPS_AGE_KEY_FILE=${SOPS_AGE_KEY_FILE:-$HOME/.config/sops/age/euronodes.agekey}
@@ -26,6 +27,7 @@ IMMICH_SECRET=$REPO_DIR/apps/euronodes/immich/restic-secret.sops.yaml
 POCKET_SECRET=$REPO_DIR/apps/euronodes/pocket-id/restic-secret.sops.yaml
 RCLONE_SECRET=$REPO_DIR/apps/euronodes/immich/rclone-secret.sops.yaml
 
+DEST=${DISK%/}/home-lab-backup   # the only folder the script writes to on the disk
 STAMP=$(date +%F)
 PHOTOS=$DEST/immich
 STAGE_ROOT=/tmp/euronodes-disk-backup   # fixed path so restic sees the same paths on every run
@@ -39,7 +41,7 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 step() { printf '\n==> %s\n' "$*"; }
 secret() { sops -d --extract "[\"stringData\"][\"$2\"]" "$1"; }
 
-[ -d "$DEST" ] || die "$DEST does not exist: is the disk plugged in?"
+[ -d "$DISK" ] || die "$DISK does not exist: is the disk plugged in?"
 
 if [ "$MODE" = "--status" ]; then
   if [ -f "$STATE/last-run" ]; then
@@ -55,7 +57,7 @@ fi
 for tool in rclone restic sops jq; do
   command -v "$tool" >/dev/null || die "$tool not found (brew install $tool)"
 done
-[ -w "$DEST" ] || die "$DEST is not writable"
+[ -w "$DISK" ] || die "$DISK is not writable"
 [ -r "$SOPS_AGE_KEY_FILE" ] || die "age key not found: $SOPS_AGE_KEY_FILE"
 [ -r "$SSH_KEY" ] || die "Storage Box SSH key not found: $SSH_KEY"
 mkdir -p "$PHOTOS" "$STATE"

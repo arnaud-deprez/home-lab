@@ -17,8 +17,11 @@ backups. It is not a way to get yesterday's data back.
 
 ## What lands on the disk
 
+Everything goes into one folder, `home-lab-backup`, which the script creates at the root of the disk. It writes
+nothing else there, so the disk can hold other files too.
+
 ```
-<disk>/
+<disk>/home-lab-backup/
   immich/library/, upload/       photo originals, as plain files (decrypted from the bucket)
   immich/external/               the curated photo archive, once it holds photos (skipped while empty)
   immich-archive/<date>/…        photos removed or replaced since the previous run (see below)
@@ -50,6 +53,8 @@ Where each part comes from, and why:
 4. Make sure the Mac can reach the Storage Box (SFTP, port 23) and `eu-west-1.euronodes.com`.
 
 ## Running it
+
+Pass the disk itself, not the `home-lab-backup` folder:
 
 ```sh
 scripts/euronodes-disk-backup.sh /Volumes/Backup                 # the backup
@@ -144,7 +149,8 @@ with rclone and the repo checkout).
 ```sh
 # restic repos on the disk: d immich snapshots / d pocket-id ls latest
 export RESTIC_PASSWORD='...'                        # from the password manager
-d() { restic -r "/Volumes/Backup/restic-$1" "${@:2}"; }
+B=/Volumes/Backup/home-lab-backup
+d() { restic -r "$B/restic-$1" "${@:2}"; }
 
 # rclone crypt remote, taken from the repo's SOPS file (edit the file first if you are restoring into a new bucket)
 export SOPS_AGE_KEY_FILE=~/.config/sops/age/euronodes.agekey
@@ -155,13 +161,14 @@ while IFS= read -r kv; do export "$kv"; done < <(
 
 ### 1. Open or copy a photo
 
-Nothing to restore: open `/Volumes/Backup/immich/library/…` in Finder. Immich's storage template names the folders;
-search by date or filename.
+Nothing to restore: open `/Volumes/Backup/home-lab-backup/immich/library/…` in Finder. Immich's storage template
+names the folders; search by date or filename.
 
 ### 2. A photo was removed or replaced
 
-Look in `immich-archive/<date>/library/…` (or `upload/`) for the run **after** the removal. Copy the file back through
-Immich (upload it again) rather than into the bucket by hand: Immich also needs its database record.
+Look in `home-lab-backup/immich-archive/<date>/library/…` (or `upload/`) for the run **after** the removal. Copy
+the file back through Immich (upload it again) rather than into the bucket by hand: Immich also needs its database
+record.
 
 ### 3. The photos go back into the bucket
 
@@ -172,16 +179,16 @@ Immich (upload it again) rather than into the bucket by hand: Immich also needs 
 3. Copy, with progress. rclone skips what is already there, so it can be interrupted and restarted:
    ```sh
    S3=(--s3-upload-cutoff 50M --s3-chunk-size 32M --s3-disable-http2 --max-connections 8)   # see the pitfalls table
-   rclone copy /Volumes/Backup/immich/library crypt:library --transfers 8 --progress "${S3[@]}"
-   rclone copy /Volumes/Backup/immich/upload  crypt:upload  --transfers 8 --progress "${S3[@]}"
-   rclone copy /Volumes/Backup/immich/external crypt:external --transfers 8 --progress "${S3[@]}"   # if the disk has it
+   rclone copy "$B/immich/library" crypt:library --transfers 8 --progress "${S3[@]}"
+   rclone copy "$B/immich/upload"  crypt:upload  --transfers 8 --progress "${S3[@]}"
+   rclone copy "$B/immich/external" crypt:external --transfers 8 --progress "${S3[@]}"   # if the disk has it
    echo ok | rclone rcat crypt:.mounted            # marker Immich and the backup job wait for
    ```
    The `.immich` marker files inside `library/` and `upload/` are on the disk and come back with the folders. The
    `.mounted` marker at the root of the bucket is **not** (the script only copies `library`, `upload` and `external`, and the
    restic snapshots do not hold it either). It is a tiny file whose content does not matter, created once with the
    bucket ([`euronodes.md`](euronodes.md)); without it Immich waits forever and the nightly job fails.
-4. Check the count and size match: `rclone size crypt:library` against `rclone size /Volumes/Backup/immich/library`.
+4. Check the count and size match: `rclone size crypt:library` against `rclone size "$B/immich/library"`.
 5. Scale Immich back up and carry on with 4.
 
 ### 4. The Immich database from the disk
@@ -189,7 +196,7 @@ Immich (upload it again) rather than into the bucket by hand: Immich also needs 
 ```sh
 d immich snapshots                                   # one line per run
 d immich restore latest --target ./restore           # or a snapshot id
-ls restore/tmp/euronodes-disk-backup/immich/immich/backups/    # nightly dumps, newest last in the name
+ls restore/immich/backups/                           # nightly dumps, newest last in the name
 ```
 
 Take the newest `immich-db-backup-*.sql.gz` that predates the problem. **Then follow `backup-restore.md` section 5.2,
@@ -197,20 +204,21 @@ step 3**, starting at `gzip -t`: the dump is already on your laptop, so skip the
 `dump.sql.gz`. Remember the superuser restore, never the in-app one. Delete `./restore` afterwards (it holds e-mail
 addresses and password hashes).
 
-Profile pictures are in `restore/tmp/euronodes-disk-backup/immich/immich/profile/`. They are optional: copy them into
+Profile pictures are in `restore/immich/profile/`. They are optional: copy them into
 the Immich shell pod with `kubectl cp` or let users upload them again. After the restore, run the regenerating admin
 jobs for **all** assets (5.2, step 5): the disk holds no thumbnails or encoded video.
 
 Expect the database to be as old as the dump: photos uploaded after it are on the disk, but Immich has no record of them
-(they show up as untracked files in Administration → Repair). Upload them again from `immich/library/`; Immich
-skips what it already has by checksum. Only the albums and metadata edits of that period are lost.
+(they show up as untracked files in Administration → Repair). Upload them again from
+`home-lab-backup/immich/library/`; Immich skips what it already has by checksum. Only the albums and metadata edits
+of that period are lost.
 
 ### 5. Pocket ID from the disk
 
 ```sh
 d pocket-id snapshots
-d pocket-id restore latest --target ./restore
-ls restore/tmp/euronodes-disk-backup/pocket-id/        # dump/pocket-id.dump  and  data/
+d pocket-id restore latest --target ./restore-pocket-id
+ls restore-pocket-id/                                  # dump/pocket-id.dump  and  data/
 ```
 
 Then follow `backup-restore.md` section 5.3, with one change: the restic shell pod cannot see the disk, so instead of
@@ -218,15 +226,15 @@ Then follow `backup-restore.md` section 5.3, with one change: the restic shell p
 
 ```sh
 kubectl apply -f docs/restore/restic-shell-pocket-id.yaml
-kubectl -n identity cp restore/tmp/euronodes-disk-backup/pocket-id/. restic-shell:/restore -c postgres
+kubectl -n identity cp restore-pocket-id/. restic-shell:/restore -c postgres
 kubectl -n identity exec restic-shell -c postgres -- ls -l /restore/dump
-shasum -a 256 restore/tmp/euronodes-disk-backup/pocket-id/dump/pocket-id.dump
+shasum -a 256 restore-pocket-id/dump/pocket-id.dump
 kubectl -n identity exec restic-shell -c postgres -- sha256sum /restore/dump/pocket-id.dump   # must match
 ```
 
 then continue with step 3's `cp -a /restore/data/uploads/. /data/uploads/` (in the `restic` container) and step 4's
 `pg_restore`. The two hashes must match: `kubectl cp` goes through the same Tailscale proxy that truncated piped streams
-in 5.2, and a mismatch means copy again.
+in 5.2, and a mismatch means copy again. Delete `./restore-pocket-id` afterwards (it holds the Pocket ID database).
 
 ### If the disk is all you have left
 
@@ -241,10 +249,10 @@ in 5.2, and a mismatch means copy again.
 `files on the disk differ from the last run` means a file was changed, damaged or removed after the previous run.
 The output names the files.
 
-- **Damaged or missing:** note the names, run `rclone check crypt:library /Volumes/Backup/immich/library
-  --one-way` to see which side is right, and let the sync overwrite the bad file (delete it on the disk first if
-  size and date match, so rclone copies it again). Several bad files in one run means the disk is failing: copy
-  everything off and replace it.
+- **Damaged or missing:** note the names, run `rclone check crypt:library
+  /Volumes/Backup/home-lab-backup/immich/library --one-way` to see which side is right, and let the sync overwrite
+  the bad file (delete it on the disk first if size and date match, so rclone copies it again). Several bad files in
+  one run means the disk is failing: copy everything off and replace it.
 - **You edited or moved files in Finder on purpose:** the disk is a mirror, don't. Rerun with `SKIP_DISK_CHECK=1`
   once; the next manifest then matches.
 
@@ -267,7 +275,10 @@ The output names the files.
 ## What has been tested
 
 On 2026-10-31, `DRY_RUN=1` of the photo part against the live bucket (listing, guard, `--dry-run` sync) and
-`--status`. The script was changed afterwards (restic repos on the disk, dump checks).
+`--status`. The script was changed afterwards (restic repos on the disk, dump checks, the `home-lab-backup` folder).
+
+On 2026-11-30, the layout of a restored disk repo (`restore/immich/backups/…`) was checked with restic 0.20.0 and a
+throwaway local repository.
 
 **Not tested:** a real run, the Storage Box restores and the restic repos on the disk, the dump checks, `--verify`, the
 copy back into a bucket, and every procedure in "Restoring from the disk". Run the script once for real and rehearse
