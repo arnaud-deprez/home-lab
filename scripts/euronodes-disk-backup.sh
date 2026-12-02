@@ -34,8 +34,11 @@ STAGE_ROOT=/tmp/euronodes-disk-backup   # fixed path so restic sees the same pat
 STATE=$DEST/.backup-state
 # The proxy in front of S3 resets connections under many parallel requests (HTTP/2 GOAWAY): same settings as the
 # rclone mount in apps/euronodes/immich/rclone-mount.yaml.
-RC_FLAGS=(--transfers 8 --checkers 16 --s3-disable-http2 --max-connections 8 --stats 30s --stats-one-line --log-level NOTICE)
+RC_FLAGS=(--transfers 8 --checkers 16 --s3-disable-http2 --max-connections 8 --stats 30s --stats-one-line --log-level "${LOG_LEVEL:-NOTICE}")
 [ -n "${DRY_RUN:-}" ] && RC_FLAGS+=(--dry-run)
+# macOS litters the disk (exFAT/NTFS) with AppleDouble files (._name) and .DS_Store: they exist only on the disk, so
+# without this filter sync would try to delete them (tens of thousands -> --max-delete aborts) and the manifest would list them.
+DISK_JUNK=(--exclude '._*' --exclude .DS_Store)
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 step() { printf '\n==> %s\n' "$*"; }
@@ -82,20 +85,20 @@ done
 
 if [ -z "${SKIP_DISK_CHECK:-}" ] && [ -f "$STATE/photos.sha256" ]; then
   step "Checking the photos already on the disk against the last manifest (bit rot)"
-  rclone checksum sha256 "$STATE/photos.sha256" "$PHOTOS" --log-level NOTICE \
+  rclone checksum sha256 "$STATE/photos.sha256" "$PHOTOS" "${DISK_JUNK[@]}" --log-level NOTICE \
     || die "files on the disk differ from the last run: see docs/disk-backup.md 'The disk check fails'"
 fi
 
 for d in $PHOTO_DIRS; do
   step "Syncing $d (removed or replaced files go to immich-archive/$STAMP/$d)"
-  rclone sync "crypt:$d" "$PHOTOS/$d" "${RC_FLAGS[@]}" \
+  rclone sync "crypt:$d" "$PHOTOS/$d" "${RC_FLAGS[@]}" "${DISK_JUNK[@]}" \
     --backup-dir "$DEST/immich-archive/$STAMP/$d" --max-delete "$MAX_DELETE"
 done
 
 if [ "$MODE" = "--verify" ]; then
   step "Re-reading every photo from S3 and comparing it with the disk (slow, downloads everything)"
   for d in $PHOTO_DIRS; do
-    rclone check "crypt:$d" "$PHOTOS/$d" --download --one-way --log-level NOTICE
+    rclone check "crypt:$d" "$PHOTOS/$d" "${DISK_JUNK[@]}" --download --one-way --log-level NOTICE
   done
 fi
 
@@ -172,7 +175,7 @@ if [ -z "${DRY_RUN:-}" ]; then
   if [ -d "$DEST/immich-archive" ]; then
     ls -1d "$DEST"/immich-archive/????-??-?? 2>/dev/null | sort -r | tail -n +"$((KEEP_RUNS + 1))" | while IFS= read -r old; do rm -rf "$old"; done
   fi
-  rclone hashsum sha256 "$PHOTOS" > "$STATE/photos.sha256.new"
+  rclone hashsum sha256 "$PHOTOS" "${DISK_JUNK[@]}" > "$STATE/photos.sha256.new"
   mv "$STATE/photos.sha256.new" "$STATE/photos.sha256"
   echo "$STAMP" > "$STATE/last-run"
   [ -n "${HC_PING_URL:-}" ] && curl -fsS -m 10 --retry 3 "$HC_PING_URL" >/dev/null || true
