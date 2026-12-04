@@ -178,7 +178,7 @@ spec:
           value: /etc/config/
         - name: HEALTH_PORT
           value: "8080"
-        image: docker.io/rancher/local-path-provisioner:v0.0.37
+        image: docker.io/rancher/local-path-provisioner:v0.0.38
         imagePullPolicy: IfNotPresent
         name: local-path-provisioner
         ports:
